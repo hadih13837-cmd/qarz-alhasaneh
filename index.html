@@ -350,8 +350,7 @@ input[type=range]::-moz-range-thumb{width:26px;height:26px;border-radius:50%;bac
 .draw path,.draw circle{stroke-dasharray:60;stroke-dashoffset:60;animation:draw .7s .25s ease forwards}
 @keyframes draw{to{stroke-dashoffset:0}}
 .m-title{font-weight:800;margin:6px 0;font-size:1.05rem}
-.m-text{font-size:.86rem;color:var(--muted);line-height:2;white-space:pre-line}
-.m-btns{display:flex;gap:8px;margin-top:16px}.m-btns .btn{margin:0;padding:13px 8px;font-size:.88rem}
+.m-text{font-size:.86rem;color:var(--muted);line-height:2.1;white-space:pre-line;text-align:right;direction:rtl;unicode-bidi:plaintext}.m-btns{display:flex;gap:8px;margin-top:16px;flex-wrap:wrap}.m-btns .btn{flex:1;min-width:100px;margin:0;padding:13px 8px;font-size:.88rem}
 #toasts{position:absolute;top:70px;left:0;right:0;z-index:250;display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none;padding:0 16px}
 .toast{display:flex;align-items:center;gap:8px;background:var(--ink);color:var(--sheet);padding:10px 18px 10px 14px;border-radius:99px;font-size:.8rem;font-weight:600;box-shadow:0 12px 28px rgba(0,0,0,.3);animation:tIn .45s var(--ease)}
 .toast svg{color:var(--ok)}.toast.warn svg{color:var(--gold2)}.toast.err svg{color:var(--danger2)}
@@ -928,7 +927,7 @@ function openHelp(){
   openSheet('راهنما', `<div class="row" onclick="closeSheet();setTimeout(startTour,350)"><div class="ric fill">${ic('book',24)}</div><div class="rmain"><b>راهنمای گام‌به‌گام برنامه</b><small>آشنایی با بخش‌های مهم</small></div><div class="rend">${ic('chev',18)}</div></div>
     <div class="row" onclick="closeSheet();about()"><div class="ric soft">${ic('info',24)}</div><div class="rmain"><b>دربارهٔ ما</b><small>قرض‌الحسنه حضرت جوادالائمه (ع)</small></div><div class="rend">${ic('chev',18)}</div></div>`);
 }
-function about(){ info({icon:'leaf', title:'قرض‌الحسنه حضرت جوادالائمه (ع)', text:'سامانه مدیریت حساب‌های وامی، اقساط و صندوق پس‌انداز.\n«' + HADITH + '»'}); }
+function about(){ info({icon:'leaf', title:'قرض‌الحسنه حضرت جوادالائمه (ع)', text:'سامانه مدیریت حساب‌های وامی، اقساط و صندوق پس‌انداز.\n«قرض‌الحسنه در اسلام، معامله با خداست»\n\nسازنده برنامه: محمدهادی حججی'}); }
 
 /* ================= صفحه خانه ================= */
 const eyeHidden = () => lget('eyeHidden', '0') === '1';
