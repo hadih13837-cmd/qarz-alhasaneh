@@ -1822,6 +1822,7 @@ function enterApp(first){
     }
     await hydrateFromServer(currentUser.id);
     if (currentUser) render(stack[stack.length-1], true);
+    startLiveSync();   // ← شروع همگام‌سازی زنده
   })();
   setTimeout(() => {
     if (first || !tourDone()) startTour(afterTour);
@@ -1945,6 +1946,78 @@ function boot(){
   setTimeout(() => { $('splash').classList.add('out'); showGate(); setTimeout(() => $('splash').remove(), 700); }, 3000);
   setInterval(checkAlarms, 60000);
 }
+/* ================= همگام‌سازی زنده (Polling) ================= */
+let liveSyncTimer = null;
+async function liveSync() {
+  if (!currentUser || !syncState.online || syncState.syncing) return;
+  try {
+    const data = await loadUserFromServer(currentUser.id);
+    if (!data || data.error) return;
+
+    // بررسی تغییر در وام‌ها
+    const localLoans = JSON.stringify(getLoans());
+    const serverLoans = JSON.stringify((data.loans || []).map(normalizeLoan));
+    if (localLoans !== serverLoans) {
+      writeJSON('loans_' + currentUser.id, (data.loans || []).map(normalizeLoan));
+      render(stack[stack.length - 1], true);
+    }
+
+    // بررسی تغییر در تاریخچه
+    const localHist = JSON.stringify(getHist());
+    const serverHist = JSON.stringify((data.history || []).map(normalizeLoan));
+    if (localHist !== serverHist) {
+      writeJSON('history_' + currentUser.id, (data.history || []).map(normalizeLoan));
+      render(stack[stack.length - 1], true);
+    }
+
+    // بررسی تغییر در پس‌انداز آزاد
+    const localFree = JSON.stringify(getFree());
+    const serverFree = JSON.stringify(data.freeSavings || []);
+    if (localFree !== serverFree) {
+      const o = readJSON('freeSavings', {});
+      o[currentUser.id] = data.freeSavings || [];
+      writeJSON('freeSavings', o);
+      render(stack[stack.length - 1], true);
+    }
+
+    // بررسی تغییر در پس‌انداز تسویه‌شده
+    const localSettled = JSON.stringify(getSettled());
+    const serverSettled = JSON.stringify(data.settledSavings || []);
+    if (localSettled !== serverSettled) {
+      const o = readJSON('settledSavings', {});
+      o[currentUser.id] = data.settledSavings || [];
+      writeJSON('settledSavings', o);
+      render(stack[stack.length - 1], true);
+    }
+
+    // بررسی تغییر در اطلاعات کاربر (تعداد حساب‌ها)
+    if (data.user && data.user.loanAccounts !== currentUser.loanAccounts) {
+      currentUser = {...currentUser, loanAccounts: data.user.loanAccounts};
+      saveUser();
+      render(stack[stack.length - 1], true);
+    }
+  } catch (e) {
+    // خطای شبکه را نادیده بگیر
+  }
+}
+
+// شروع Polling هر ۵ ثانیه
+function startLiveSync() {
+  if (liveSyncTimer) clearInterval(liveSyncTimer);
+  liveSyncTimer = setInterval(liveSync, 5000);
+}
+
+// وقتی صفحه دوباره فعال شد، فوراً همگام‌سازی کن
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && currentUser) {
+    liveSync();
+  }
+});
+
+// وقتی آنلاین شد، فوراً همگام‌سازی کن
+window.addEventListener('online', () => {
+  if (currentUser) liveSync();
+});
 boot();
 </script>
 </body>
