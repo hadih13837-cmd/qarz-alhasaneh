@@ -737,25 +737,19 @@ async function hydrateFromServer(userId) {
   const data = await loadUserFromServer(userId);
   if (!data) return false;
 
-  if (Array.isArray(data.loans) && data.loans.length)
-    writeJSON('loans_' + userId, data.loans.map(normalizeLoan));
-  if (Array.isArray(data.history) && data.history.length)
-    writeJSON('history_' + userId, data.history.map(normalizeLoan));
+  if (Array.isArray(data.loans)) writeJSON('loans_' + userId, data.loans.map(normalizeLoan));
+  if (Array.isArray(data.history)) writeJSON('history_' + userId, data.history.map(normalizeLoan));
 
   if (Array.isArray(data.freeSavings)) {
     const o = readJSON('freeSavings', {});
-    if (data.freeSavings.length || !(o[userId] && o[userId].length)) {
-      o[userId] = data.freeSavings.map(x => ({ amount: x.amount, date: x.date, note: x.note, type: x.type }));
-      writeJSON('freeSavings', o);
-    }
+    o[userId] = data.freeSavings.map(x => ({ amount: x.amount, date: x.date, note: x.note, type: x.type }));
+    writeJSON('freeSavings', o);
   }
 
   if (Array.isArray(data.settledSavings)) {
     const o = readJSON('settledSavings', {});
-    if (data.settledSavings.length || !(o[userId] && o[userId].length)) {
-      o[userId] = data.settledSavings.map(x => ({ loanId: x.loan_id, title: x.title, borrower: x.borrower, amount: x.amount, accounts: x.accounts, settledAt: x.settled_at, createdAt: x.created_at }));
-      writeJSON('settledSavings', o);
-    }
+    o[userId] = data.settledSavings.map(x => ({ loanId: x.loan_id, title: x.title, borrower: x.borrower, amount: x.amount, accounts: x.accounts, settledAt: x.settled_at, createdAt: x.created_at }));
+    writeJSON('settledSavings', o);
   }
 
   if (data.user && data.user.photo) {
@@ -924,14 +918,11 @@ let syncTimer = null;
 function markDirty(){
   if (!currentUser) return;
   clearTimeout(syncTimer);
-  syncTimer = setTimeout(() => {
+  syncTimer = setTimeout(async () => {
+    await hydrateFromServer(currentUser.id);
     const payload = {
-      user: currentUser,
-      loans: getLoans(),
-      history: getHist(),
-      freeSavings: getFree(),
-      settledSavings: getSettled(),
-      photo: getPhoto(currentUser)
+      user: currentUser, loans: getLoans(), history: getHist(),
+      freeSavings: getFree(), settledSavings: getSettled(), photo: getPhoto(currentUser)
     };
     syncUserToServer(currentUser.id, payload);
   }, 1500);
@@ -1893,15 +1884,18 @@ function enterApp(first){
   audio(); hideGate(); pickHadith(); stack = ['home']; history.pushState({}, ''); render('home');
   playStartup(); showWelcome();
   (async () => {
-    const hasLocalData = getLoans().length || getHist().length || getFree().length || getSettled().length;
-    if (hasLocalData) {
+    // ۱. اول از سرور بخوان (اولویت با داده سرور)
+    const ok = await hydrateFromServer(currentUser.id);
+    // ۲. اگر سرور خالی بود و داده محلی داریم، Push کن
+    const serverEmpty = !getLoans().length && !getHist().length && !getFree().length && !getSettled().length;
+    const hasLocal = getLoans().length || getHist().length || getFree().length || getSettled().length;
+    if (serverEmpty && hasLocal) {
       const localPayload = {
         user: currentUser, loans: getLoans(), history: getHist(),
         freeSavings: getFree(), settledSavings: getSettled(), photo: getPhoto(currentUser)
       };
       await syncUserToServer(currentUser.id, localPayload);
     }
-    await hydrateFromServer(currentUser.id);
     if (currentUser) render(stack[stack.length-1], true);
   })();
   setTimeout(() => {
@@ -2027,6 +2021,20 @@ function boot(){
   setTimeout(() => { $('splash').classList.add('out'); showGate(); setTimeout(() => $('splash').remove(), 700); }, 3000);
   setInterval(checkAlarms, 60000);
 }
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && currentUser && !syncState.syncing) {
+    hydrateFromServer(currentUser.id).then(() => {
+      if (currentUser) render(stack[stack.length - 1], true);
+    });
+  }
+});
+window.addEventListener('online', () => {
+  if (currentUser) {
+    hydrateFromServer(currentUser.id).then(() => {
+      if (currentUser) render(stack[stack.length - 1], true);
+    });
+  }
+});
 boot();
 </script>
 </body>
