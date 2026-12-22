@@ -1597,6 +1597,15 @@ async function deleteAccount(){
   let ok = await ask({icon:'alert', kind:'danger', title:'حذف حساب', text:'تمام وام‌ها، تاریخچه و پس‌اندازهای این حساب برای همیشه پاک می‌شود.', yes:'ادامه'}); if (!ok) return;
   ok = await ask({icon:'alert', kind:'danger', title:'آخرین اخطار', text:'این کار قابل بازگشت نیست. مطمئنید؟', yes:'بله، مطمئنم', no:'منصرف شدم'}); if (!ok) return;
   const id = currentUser.id;
+  try {
+    // حذف از Supabase (به ترتیب: جدول‌های وابسته، سپس کاربر)
+    await sbFetch(`loans?user_id=eq.${encodeURIComponent(id)}`, { method: 'DELETE' });
+    await sbFetch(`history?user_id=eq.${encodeURIComponent(id)}`, { method: 'DELETE' });
+    await sbFetch(`free_savings?user_id=eq.${encodeURIComponent(id)}`, { method: 'DELETE' });
+    await sbFetch(`settled_savings?user_id=eq.${encodeURIComponent(id)}`, { method: 'DELETE' });
+    await sbFetch(`users?id=eq.${encodeURIComponent(id)}`, { method: 'DELETE' });
+  } catch (e) { console.warn('delete from server failed:', e); toast('حذف از سرور انجام نشد','warn'); }
+  // حذف از localStorage
   ['loans_','history_','tour_','sk_'].forEach(pf => localStorage.removeItem(pf + id));
   ['freeSavings','settledSavings','userPhotos','syncmeta'].forEach(k => { const o = readJSON(k, {}); delete o[id]; writeJSON(k, o); });
   allUsers = allUsers.filter(u => u.id !== id); writeJSON('users', allUsers); if (lget('lastUser','') === id) localStorage.removeItem('lastUser');
