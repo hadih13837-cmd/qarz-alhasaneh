@@ -593,83 +593,171 @@ body.sheetopen #install{display:none!important}
 </div>
 
 <script>
-/* ================= پیکربندی سرور Google Sheets ================= */
-const API_URL = 'https://script.google.com/macros/s/AKfycbzriVK3JAs7dzwWPASfzX6Z3fm1RDMmC7kFgDYZ7q_NMMRdMldHGh_lW4AyRjQCaaOq/exec';
+/* ================= پیکربندی Supabase ================= */
+const SUPABASE_URL = 'https://tqbgcxhkdpoihtyxjybi.supabase.co';
+const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRxYmdjeGhrZHBvaWh0eXhqeWJpIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTc5NTg2ODMsImV4cCI6MjExMzUzNDY4M30.xItSdM73ApF0CvWUxHCRwiLLOjKCK2xQblj27aDUKsI';
+
 let syncState = { online: navigator.onLine, pending: [], lastSync: null, syncing: false, lastError: null };
 
-async function apiGet(action, userId) {
-  const url = `${API_URL}?action=${encodeURIComponent(action)}&userId=${encodeURIComponent(userId)}`;
-  const res = await fetch(url, { method: 'GET', redirect: 'follow' });
-  if (!res.ok) throw new Error('HTTP ' + res.status);
-  return res.json();
+async function sbFetch(path, options = {}) {
+  const url = `${SUPABASE_URL}/rest/v1/${path}`;
+  const headers = {
+    'apikey': SUPABASE_KEY,
+    'Authorization': `Bearer ${SUPABASE_KEY}`,
+    'Content-Type': 'application/json',
+    ...(options.headers || {})
+  };
+  const res = await fetch(url, { ...options, headers });
+  if (!res.ok) { const text = await res.text(); throw new Error(`HTTP ${res.status}: ${text}`); }
+  const text = await res.text();
+  if (!text || text.trim() === '') return null;
+  try { return JSON.parse(text); } catch { return null; }
 }
-async function apiPost(payload) {
-  const res = await fetch(API_URL, {
-    method: 'POST', redirect: 'follow',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify(payload)
-  });
-  if (!res.ok) throw new Error('HTTP ' + res.status);
-  return res.json();
-}
+
 async function loadUserFromServer(userId) {
-  try { const data = await apiGet('getAllData', userId); if (!data || data.error) return null; syncState.lastError = null; return data; }
-  catch (e) { syncState.lastError = e.message; console.warn(e); return null; }
+  try {
+    const [users, loans, history, free, settled] = await Promise.all([
+      sbFetch(`users?id=eq.${encodeURIComponent(userId)}`),
+      sbFetch(`loans?user_id=eq.${encodeURIComponent(userId)}`),
+      sbFetch(`history?user_id=eq.${encodeURIComponent(userId)}`),
+      sbFetch(`free_savings?user_id=eq.${encodeURIComponent(userId)}`),
+      sbFetch(`settled_savings?user_id=eq.${encodeURIComponent(userId)}`)
+    ]);
+    return {
+      user: users && users[0] ? {
+        id: users[0].id, firstName: users[0].first_name, lastName: users[0].last_name,
+        username: users[0].username, salt: users[0].salt, verifier: users[0].verifier,
+        loanAccounts: users[0].loan_accounts, createdAt: users[0].created_at, photo: users[0].photo
+      } : null,
+      loans: loans || [], history: history || [],
+      freeSavings: free || [], settledSavings: settled || []
+    };
+  } catch (e) {
+    syncState.lastError = e.message; console.warn('loadUserFromServer failed:', e); return null;
+  }
 }
+
 async function syncUserToServer(userId, payload) {
   if (syncState.syncing) return false;
   syncState.syncing = true;
   try {
-    if (payload.photo) {
-      payload.user = { ...payload.user, photo: payload.photo };
+    if (payload.user) {
+      const u = payload.user;
+      await sbFetch('users', {
+        method: 'POST', headers: { 'Prefer': 'resolution=merge-duplicates' },
+        body: JSON.stringify({
+          id: u.id, first_name: u.firstName, last_name: u.lastName, username: u.username,
+          salt: u.salt, verifier: u.verifier, loan_accounts: u.loanAccounts || 0,
+          created_at: u.createdAt, photo: payload.photo || u.photo || null
+        })
+      });
     }
-    const res = await apiPost({ action: 'syncAll', userId, payload });
-    if (res && res.success) {
-      syncState.lastSync = Date.now();
-      syncState.lastError = null;
-      syncState.pending = [];
-      return true;
+    if (payload.loans) {
+      await sbFetch(`loans?user_id=eq.${encodeURIComponent(userId)}`, { method: 'DELETE' });
+      if (payload.loans.length) {
+        await sbFetch('loans', { method: 'POST', body: JSON.stringify(payload.loans.map(l => ({
+          id: l.id, user_id: userId, title: l.title, lender: l.lender, borrower: l.borrower,
+          active_accounts: l.activeAccounts, total_loan_amount: l.totalLoanAmount,
+          installment_amount: l.installmentAmount, total_monthly_saving: l.totalMonthlySaving,
+          installments_count: l.installmentsCount || l.payments.length,
+          payments: l.payments, status: l.status || 'active',
+          created_at: l.createdAt, settled_at: l.settledAt || null
+        }))) });
+      }
     }
-    syncState.lastError = res?.error || 'خطا';
-    return false;
+    if (payload.history) {
+      await sbFetch(`history?user_id=eq.${encodeURIComponent(userId)}`, { method: 'DELETE' });
+      if (payload.history.length) {
+        await sbFetch('history', { method: 'POST', body: JSON.stringify(payload.history.map(l => ({
+          id: l.id, user_id: userId, title: l.title, lender: l.lender, borrower: l.borrower,
+          active_accounts: l.activeAccounts, total_loan_amount: l.totalLoanAmount,
+          installment_amount: l.installmentAmount, total_monthly_saving: l.totalMonthlySaving,
+          installments_count: l.installmentsCount || l.payments.length,
+          payments: l.payments, status: 'settled',
+          created_at: l.createdAt, settled_at: l.settledAt || null
+        }))) });
+      }
+    }
+    if (payload.freeSavings) {
+      await sbFetch(`free_savings?user_id=eq.${encodeURIComponent(userId)}`, { method: 'DELETE' });
+      if (payload.freeSavings.length) {
+        await sbFetch('free_savings', { method: 'POST', body: JSON.stringify(payload.freeSavings.map(x => ({
+          user_id: userId, amount: x.amount || 0, date: x.date || null,
+          note: x.note || null, type: x.type || null
+        }))) });
+      }
+    }
+    if (payload.settledSavings) {
+      await sbFetch(`settled_savings?user_id=eq.${encodeURIComponent(userId)}`, { method: 'DELETE' });
+      if (payload.settledSavings.length) {
+        await sbFetch('settled_savings', { method: 'POST', body: JSON.stringify(payload.settledSavings.map(x => ({
+          user_id: userId, loan_id: x.loanId || null, title: x.title || null,
+          borrower: x.borrower || null, amount: x.amount || 0,
+          accounts: x.accounts || 0, settled_at: x.settledAt || null, created_at: x.createdAt || null
+        }))) });
+      }
+    }
+    syncState.lastSync = Date.now(); syncState.lastError = null; syncState.pending = [];
+    return true;
   } catch (e) {
-    syncState.lastError = e.message;
-    syncState.pending.push({ userId, payload, at: Date.now() });
-    return false;
-  } finally {
-    syncState.syncing = false;
-  }
+    syncState.lastError = e.message; console.warn('syncUserToServer failed:', e);
+    syncState.pending.push({ userId, payload, at: Date.now() }); return false;
+  } finally { syncState.syncing = false; }
 }
+
 async function flushPending() {
   if (!syncState.online || syncState.syncing || !syncState.pending.length) return;
   const q = syncState.pending.slice(); syncState.pending = [];
-  for (const it of q){ const ok = await syncUserToServer(it.userId, it.payload); if (!ok) syncState.pending.push(it); }
+  for (const it of q) { const ok = await syncUserToServer(it.userId, it.payload); if (!ok) syncState.pending.push(it); }
 }
+
 window.addEventListener('online', () => { syncState.online = true; flushPending(); });
 window.addEventListener('offline', () => { syncState.online = false; });
 setInterval(flushPending, 30000);
 
 function normalizeLoan(loan) {
-  if (loan.payments && typeof loan.payments === 'string') { try { loan.payments = JSON.parse(loan.payments); } catch { loan.payments = []; } }
-  if (!Array.isArray(loan.payments)) loan.payments = [];
-  ['activeAccounts','totalLoanAmount','installmentAmount','totalMonthlySaving'].forEach(k => { if (loan[k] !== undefined) loan[k] = Number(loan[k]) || 0; });
-  return loan;
+  if (!loan) return loan;
+  const l = {
+    id: loan.id, lender: loan.lender, borrower: loan.borrower, title: loan.title,
+    activeAccounts: loan.active_accounts ?? loan.activeAccounts ?? 0,
+    totalLoanAmount: loan.total_loan_amount ?? loan.totalLoanAmount ?? 0,
+    installmentAmount: loan.installment_amount ?? loan.installmentAmount ?? 0,
+    totalMonthlySaving: loan.total_monthly_saving ?? loan.totalMonthlySaving ?? 0,
+    installmentsCount: loan.installments_count ?? loan.installmentsCount ?? 0,
+    payments: loan.payments || [], status: loan.status || 'active',
+    createdAt: loan.created_at ?? loan.createdAt ?? '',
+    settledAt: loan.settled_at ?? loan.settledAt ?? null
+  };
+  if (typeof l.payments === 'string') { try { l.payments = JSON.parse(l.payments); } catch { l.payments = []; } }
+  if (!Array.isArray(l.payments)) l.payments = [];
+  return l;
 }
+
 async function hydrateFromServer(userId) {
   const data = await loadUserFromServer(userId);
   if (!data) return false;
-  if (data.loans) writeJSON('loans_' + userId, data.loans.map(normalizeLoan));
-  if (data.history) writeJSON('history_' + userId, data.history.map(normalizeLoan));
-  if (data.freeSavings) {
+
+  if (Array.isArray(data.loans) && data.loans.length)
+    writeJSON('loans_' + userId, data.loans.map(normalizeLoan));
+  if (Array.isArray(data.history) && data.history.length)
+    writeJSON('history_' + userId, data.history.map(normalizeLoan));
+
+  if (Array.isArray(data.freeSavings)) {
     const o = readJSON('freeSavings', {});
-    o[userId] = data.freeSavings;
-    writeJSON('freeSavings', o);
+    if (data.freeSavings.length || !(o[userId] && o[userId].length)) {
+      o[userId] = data.freeSavings.map(x => ({ amount: x.amount, date: x.date, note: x.note, type: x.type }));
+      writeJSON('freeSavings', o);
+    }
   }
-  if (data.settledSavings) {
+
+  if (Array.isArray(data.settledSavings)) {
     const o = readJSON('settledSavings', {});
-    o[userId] = data.settledSavings;
-    writeJSON('settledSavings', o);
+    if (data.settledSavings.length || !(o[userId] && o[userId].length)) {
+      o[userId] = data.settledSavings.map(x => ({ loanId: x.loan_id, title: x.title, borrower: x.borrower, amount: x.amount, accounts: x.accounts, settledAt: x.settled_at, createdAt: x.created_at }));
+      writeJSON('settledSavings', o);
+    }
   }
+
   if (data.user && data.user.photo) {
     const o = readJSON('userPhotos', {});
     o[userId] = data.user.photo;
@@ -1394,7 +1482,7 @@ function renderProfile(){
       ${hadithCard().replace('class="promo hpromo"', 'class="promo hpromo rise" style="margin-top:0"')}
       <div class="sec rise">تنظیمات</div>
       ${R('book','راهنمای برنامه','آموزش گام‌به‌گام بخش‌ها','startTour()')}
-      ${R('cloud','همگام‌سازی سرور','ارسال و دریافت داده‌ها از Google Sheets','manualSync()')}
+      ${R('cloud','همگام‌سازی سرور','ارسال و دریافت داده‌ها از سرور ابری','manualSync()')}
       ${standalone ? '' : R('app','نصب برنامه','افزودن به صفحهٔ اصلی گوشی','doInstall()')}
       ${R('user','جزئیات حساب','اطلاعات شخصی و حساب‌ها','openDetails()')}
       ${R('upload','ورود اطلاعات قبلی','وام‌ها و پس‌اندازهای دفتر یا Excel','openImport()')}
@@ -1410,11 +1498,8 @@ function manualSync(){
   if (!currentUser) return toast('ابتدا وارد شوید','warn');
   toast('در حال همگام‌سازی با سرور…');
   const payload = {
-    user: currentUser,
-    loans: getLoans(),
-    freeSavings: getFree(),
-    settledSavings: getSettled(),
-    photo: getPhoto(currentUser)
+    user: currentUser, loans: getLoans(), history: getHist(),
+    freeSavings: getFree(), settledSavings: getSettled(), photo: getPhoto(currentUser)
   };
   syncUserToServer(currentUser.id, payload).then(ok => {
     if (ok) {
@@ -1422,11 +1507,10 @@ function manualSync(){
         render(stack[stack.length-1], true);
         toast('همگام‌سازی انجام شد');
       });
-    } else {
-      toast('خطا در همگام‌سازی: ' + (syncState.lastError || 'شبکه'), 'err');
-    }
+    } else toast('خطا در همگام‌سازی: ' + (syncState.lastError || 'شبکه'), 'err');
   });
 }
+
 function openDetails(){
   const u = currentUser;
   openSheet('جزئیات حساب', `<div class="info-row"><span>نام</span><b>${esc(u.firstName)}</b></div><div class="info-row"><span>نام خانوادگی</span><b>${esc(u.lastName)}</b></div><div class="info-row"><span>نام کاربری</span><b dir="ltr">${u.username ? esc(u.username) : 'تعیین نشده'}</b></div><div class="info-row"><span>حساب‌های وامی</span><b>${fa(u.loanAccounts || 0)}</b></div><div class="info-row"><span>عضویت</span><b>${esc(u.createdAt || '—')}</b></div>
@@ -1446,7 +1530,7 @@ async function switchUser(id){
 function openRegister(){ ['regFirst','regLast','regUser','regPw','regPw2'].forEach(i => $(i).value = ''); $('pwBar').style.width = '0'; $('userHint').className = 'hint'; $('pwHint').className = 'hint'; cloudNote(); go('register'); }
 function cloudNote(){
   $('cloudNote').className = 'cloud-note rise';
-  $('cloudNote').innerHTML = `${ic('cloud',20)}<div>با همین نام کاربری و رمز، داده‌های شما روی سرور Google Sheets ذخیره می‌شود و از هر دستگاهی قابل دسترسی است.</div>`;
+  $('cloudNote').innerHTML = `${ic('cloud',20)}<div>با همین نام کاربری و رمز، داده‌های شما روی سرور ابری ذخیره می‌شود و از هر دستگاهی قابل دسترسی است.</div>`;
 }
 function togglePw(id, btn){ const el = $(id), show = el.type === 'password'; el.type = show ? 'text' : 'password'; btn.innerHTML = ic(show ? 'eyeOff' : 'eye', 20); }
 function chkUser(){
@@ -1474,6 +1558,7 @@ async function submitRegister(){
     const u = {id: un, username: un, firstName: fn, lastName: ln, salt, verifier: d.verifier, loanAccounts: 0, createdAt: todayStr()};
     allUsers.push(u); currentUser = u; lset('sk_' + un, d.key); saveUser();
     await syncUserToServer(u.id, {user: u, loans: [], history: [], freeSavings: [], settledSavings: []});
+
     enterApp(true);
   } catch { toast('ایجاد حساب انجام نشد','err'); } finally { btn.disabled = false; }
 }
@@ -1734,7 +1819,7 @@ function showGate(mode){
   const g = $('gate'), logo = `<div class="g-logo">${ic('leaf',46)}</div><div class="g-title">قرض‌الحسنه حضرت جوادالائمه (ع)</div>`;
   const foot = `<div class="g-hadith">${HADITH}<div class="g-ver">نسخه ۵٫۰ · متصل به سرور</div></div>`;
   const enter = 'onkeydown="if(event.key===\'Enter\')gateLogin()"';
-  const cloudLink = `<div class="g-sub" style="margin-top:14px;font-size:.74rem;color:#c9e2ff;text-align:center;max-width:320px;line-height:1.9">اطلاعات شما به‌صورت آنلاین روی سرور Google Sheets ذخیره می‌شود.</div>`;
+  const cloudLink = `<div class="g-sub" style="margin-top:14px;font-size:.74rem;color:#c9e2ff;text-align:center;max-width:320px;line-height:1.9">اطلاعات شما به‌صورت آنلاین روی سرور ابری امن ذخیره می‌شود.</div>`;
   let body;
   if (mode === 'known'){
     const u = gateUser, needPw = !!u.verifier;
@@ -1755,7 +1840,7 @@ function showGate(mode){
     body = `${logo}<div class="g-feats">
       <div class="g-feat" style="animation-delay:.1s"><div class="fi">${ic('bank',22)}</div><div><b>حساب‌های وامی</b><small>تا ۱۴ حساب با پس‌انداز ماهیانه</small></div></div>
       <div class="g-feat" style="animation-delay:.2s"><div class="fi">${ic('bell',22)}</div><div><b>آلارم اقساط</b><small>یادآوری یک روز قبل از سررسید</small></div></div>
-      <div class="g-feat" style="animation-delay:.3s"><div class="fi">${ic('cloud',22)}</div><div><b>ذخیره‌سازی ابری</b><small>روی سرور Google Sheets</small></div></div></div>
+      <div class="g-feat" style="animation-delay:.3s"><div class="fi">${ic('cloud',22)}</div><div><b>ذخیره‌سازی ابری</b><small>روی سرور سرور ابری</small></div></div></div>
       <button class="g-btn" onclick="gateRegister()" style="margin-top:26px">${ic('plus',22)}ایجاد حساب کاربری</button>
       <button class="g-btn ghost" onclick="showGate('full')">${ic('user',22)}ورود با نام کاربری</button>${cloudLink}`;
   }
@@ -1811,18 +1896,13 @@ function enterApp(first){
     const hasLocalData = getLoans().length || getHist().length || getFree().length || getSettled().length;
     if (hasLocalData) {
       const localPayload = {
-        user: currentUser,
-        loans: getLoans(),
-        history: getHist(),
-        freeSavings: getFree(),
-        settledSavings: getSettled(),
-        photo: getPhoto(currentUser)
+        user: currentUser, loans: getLoans(), history: getHist(),
+        freeSavings: getFree(), settledSavings: getSettled(), photo: getPhoto(currentUser)
       };
       await syncUserToServer(currentUser.id, localPayload);
     }
     await hydrateFromServer(currentUser.id);
     if (currentUser) render(stack[stack.length-1], true);
-    startLiveSync();   // ← شروع همگام‌سازی زنده
   })();
   setTimeout(() => {
     if (first || !tourDone()) startTour(afterTour);
@@ -1830,6 +1910,7 @@ function enterApp(first){
   }, 2800);
   locked = true;
 }
+
 function afterTour(){ locked = false; setTimeout(checkAlarms, 500); setTimeout(() => maybeShowInstall(), 1800); }
 function showWelcome(){
   const w = $('welcome'); const h = new Date().getHours(), greet = h < 5 ? 'شب بخیر' : h < 12 ? 'صبح بخیر' : h < 17 ? 'ظهر بخیر' : h < 20 ? 'عصر بخیر' : 'شب بخیر';
@@ -1857,7 +1938,7 @@ const TOUR = [
   {sel:'#p-profile .hpromo', icon:'sparkles', title:'حدیث روز', text:'هر بار که تنظیمات را باز می‌کنید یک آیه یا حدیث دربارهٔ قرض‌الحسنه نوشته می‌شود. روی کادر بزنید تا مورد بعدی بیاید.'},
   {sel:'#p-profile .row[onclick^="openThemeSheet"]', icon:'palette', title:'تم و ظاهر', text:'دوازده رنگ با پیش‌نمایش زنده و سه حالت روشن، تیره و خودکار. هر رنگ را که بزنید همان لحظه روی کل برنامه اعمال می‌شود.'},
   {sel:'#p-profile .row[onclick^="openImport"]', icon:'upload', title:'ورود اطلاعات قبلی', text:'اگر وام‌ها و پس‌اندازهایتان را در دفتر یا Excel می‌نوشتید، اینجا وارد کنید: فرم تکی، یا چسباندن ردیف‌ها از Excel / فایل CSV.'},
-  {sel:'#p-profile .row[onclick^="manualSync"]', icon:'cloud', title:'همگام‌سازی با سرور', text:'داده‌های شما به‌صورت خودکار روی Google Sheets ذخیره می‌شود. با این دکمه می‌توانید همگام‌سازی دستی را انجام دهید.'},
+  {sel:'#p-profile .row[onclick^="manualSync"]', icon:'cloud', title:'همگام‌سازی با سرور', text:'داده‌های شما به‌صورت خودکار روی سرور ابری ذخیره می‌شود. با این دکمه می‌توانید همگام‌سازی دستی را انجام دهید.'},
   {sel:null, icon:'download', title:'نصب روی گوشی', text:'از تنظیمات ← «نصب برنامه» آن را مثل یک اپ روی صفحهٔ اصلی بگذارید تا بدون مرورگر و حتی آفلاین باز شود.'},
   {page:'home', sel:'#bottomNav', icon:'check', title:'آماده‌اید!', text:'برای شروع، «افتتاح حساب» را بزنید. اگر جایی گیر کردید، دکمهٔ علامت سؤال بالای هر صفحه راهنما را دوباره باز می‌کند.'}
 ];
@@ -1946,78 +2027,6 @@ function boot(){
   setTimeout(() => { $('splash').classList.add('out'); showGate(); setTimeout(() => $('splash').remove(), 700); }, 3000);
   setInterval(checkAlarms, 60000);
 }
-/* ================= همگام‌سازی زنده (Polling) ================= */
-let liveSyncTimer = null;
-async function liveSync() {
-  if (!currentUser || !syncState.online || syncState.syncing) return;
-  try {
-    const data = await loadUserFromServer(currentUser.id);
-    if (!data || data.error) return;
-
-    // بررسی تغییر در وام‌ها
-    const localLoans = JSON.stringify(getLoans());
-    const serverLoans = JSON.stringify((data.loans || []).map(normalizeLoan));
-    if (localLoans !== serverLoans) {
-      writeJSON('loans_' + currentUser.id, (data.loans || []).map(normalizeLoan));
-      render(stack[stack.length - 1], true);
-    }
-
-    // بررسی تغییر در تاریخچه
-    const localHist = JSON.stringify(getHist());
-    const serverHist = JSON.stringify((data.history || []).map(normalizeLoan));
-    if (localHist !== serverHist) {
-      writeJSON('history_' + currentUser.id, (data.history || []).map(normalizeLoan));
-      render(stack[stack.length - 1], true);
-    }
-
-    // بررسی تغییر در پس‌انداز آزاد
-    const localFree = JSON.stringify(getFree());
-    const serverFree = JSON.stringify(data.freeSavings || []);
-    if (localFree !== serverFree) {
-      const o = readJSON('freeSavings', {});
-      o[currentUser.id] = data.freeSavings || [];
-      writeJSON('freeSavings', o);
-      render(stack[stack.length - 1], true);
-    }
-
-    // بررسی تغییر در پس‌انداز تسویه‌شده
-    const localSettled = JSON.stringify(getSettled());
-    const serverSettled = JSON.stringify(data.settledSavings || []);
-    if (localSettled !== serverSettled) {
-      const o = readJSON('settledSavings', {});
-      o[currentUser.id] = data.settledSavings || [];
-      writeJSON('settledSavings', o);
-      render(stack[stack.length - 1], true);
-    }
-
-    // بررسی تغییر در اطلاعات کاربر (تعداد حساب‌ها)
-    if (data.user && data.user.loanAccounts !== currentUser.loanAccounts) {
-      currentUser = {...currentUser, loanAccounts: data.user.loanAccounts};
-      saveUser();
-      render(stack[stack.length - 1], true);
-    }
-  } catch (e) {
-    // خطای شبکه را نادیده بگیر
-  }
-}
-
-// شروع Polling هر ۵ ثانیه
-function startLiveSync() {
-  if (liveSyncTimer) clearInterval(liveSyncTimer);
-  liveSyncTimer = setInterval(liveSync, 5000);
-}
-
-// وقتی صفحه دوباره فعال شد، فوراً همگام‌سازی کن
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && currentUser) {
-    liveSync();
-  }
-});
-
-// وقتی آنلاین شد، فوراً همگام‌سازی کن
-window.addEventListener('online', () => {
-  if (currentUser) liveSync();
-});
 boot();
 </script>
 </body>
