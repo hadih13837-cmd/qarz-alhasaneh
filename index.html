@@ -537,10 +537,10 @@ body.sheetopen #install{display:none!important}
           <input type="text" id="regUser" dir="ltr" class="ltr" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="username" maxlength="20" placeholder="مثلاً: hadi_h" oninput="chkUser()">
           <div class="hint" id="userHint">فقط حروف کوچک انگلیسی، عدد و _ · ۳ تا ۲۰ کاراکتر · با حرف شروع شود</div></div>
         <div class="field rise"><label><i data-ic="lock" data-s="16"></i>رمز عبور</label>
-          <div class="pw"><input type="password" id="regPw" dir="ltr" class="ltr" autocomplete="new-password" maxlength="64" placeholder="حداقل ۶ کاراکتر" oninput="chkPw()"><button type="button" class="pw-eye" onclick="togglePw('regPw',this)"><i data-ic="eye" data-s="20"></i></button></div>
+          <div class="pw"><input type="password" id="regPw" name="field_a" dir="ltr" class="ltr" autocomplete="off" maxlength="64" placeholder="حداقل ۶ کاراکتر" oninput="chkPw()"><button type="button" class="pw-eye" onclick="togglePw('regPw',this)"><i data-ic="eye" data-s="20"></i></button></div>
           <div class="meter"><i id="pwBar"></i></div><div class="hint" id="pwHint">رمز قوی: ترکیب حرف، عدد و نماد</div></div>
         <div class="field rise"><label><i data-ic="lock" data-s="16"></i>تکرار رمز عبور</label>
-          <div class="pw"><input type="password" id="regPw2" dir="ltr" class="ltr" autocomplete="new-password" maxlength="64"><button type="button" class="pw-eye" onclick="togglePw('regPw2',this)"><i data-ic="eye" data-s="20"></i></button></div></div>
+          <div class="pw"><input type="password" id="regPw2" name="field_b" dir="ltr" class="ltr" autocomplete="off" maxlength="64"><button type="button" class="pw-eye" onclick="togglePw('regPw2',this)"><i data-ic="eye" data-s="20"></i></button></div></div>
         <div class="cloud-note rise" id="cloudNote"></div>
         <button class="btn rise" id="regBtn" onclick="submitRegister()"><i data-ic="check" data-s="20"></i>ایجاد حساب و ورود</button>
       </div>
@@ -593,6 +593,91 @@ body.sheetopen #install{display:none!important}
 </div>
 
 <script>
+/* ================= پیکربندی سرور Google Sheets ================= */
+const API_URL = 'https://script.google.com/macros/s/AKfycbzriVK3JAs7dzwWPASfzX6Z3fm1RDMmC7kFgDYZ7q_NMMRdMldHGh_lW4AyRjQCaaOq/exec';
+let syncState = { online: navigator.onLine, pending: [], lastSync: null, syncing: false, lastError: null };
+
+async function apiGet(action, userId) {
+  const url = `${API_URL}?action=${encodeURIComponent(action)}&userId=${encodeURIComponent(userId)}`;
+  const res = await fetch(url, { method: 'GET', redirect: 'follow' });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  return res.json();
+}
+async function apiPost(payload) {
+  const res = await fetch(API_URL, {
+    method: 'POST', redirect: 'follow',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify(payload)
+  });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  return res.json();
+}
+async function loadUserFromServer(userId) {
+  try { const data = await apiGet('getAllData', userId); if (!data || data.error) return null; syncState.lastError = null; return data; }
+  catch (e) { syncState.lastError = e.message; console.warn(e); return null; }
+}
+async function syncUserToServer(userId, payload) {
+  if (syncState.syncing) return false;
+  syncState.syncing = true;
+  try {
+    if (payload.photo) {
+      payload.user = { ...payload.user, photo: payload.photo };
+    }
+    const res = await apiPost({ action: 'syncAll', userId, payload });
+    if (res && res.success) {
+      syncState.lastSync = Date.now();
+      syncState.lastError = null;
+      syncState.pending = [];
+      return true;
+    }
+    syncState.lastError = res?.error || 'خطا';
+    return false;
+  } catch (e) {
+    syncState.lastError = e.message;
+    syncState.pending.push({ userId, payload, at: Date.now() });
+    return false;
+  } finally {
+    syncState.syncing = false;
+  }
+}
+async function flushPending() {
+  if (!syncState.online || syncState.syncing || !syncState.pending.length) return;
+  const q = syncState.pending.slice(); syncState.pending = [];
+  for (const it of q){ const ok = await syncUserToServer(it.userId, it.payload); if (!ok) syncState.pending.push(it); }
+}
+window.addEventListener('online', () => { syncState.online = true; flushPending(); });
+window.addEventListener('offline', () => { syncState.online = false; });
+setInterval(flushPending, 30000);
+
+function normalizeLoan(loan) {
+  if (loan.payments && typeof loan.payments === 'string') { try { loan.payments = JSON.parse(loan.payments); } catch { loan.payments = []; } }
+  if (!Array.isArray(loan.payments)) loan.payments = [];
+  ['activeAccounts','totalLoanAmount','installmentAmount','totalMonthlySaving'].forEach(k => { if (loan[k] !== undefined) loan[k] = Number(loan[k]) || 0; });
+  return loan;
+}
+async function hydrateFromServer(userId) {
+  const data = await loadUserFromServer(userId);
+  if (!data) return false;
+  if (data.loans) writeJSON('loans_' + userId, data.loans.map(normalizeLoan));
+  if (data.history) writeJSON('history_' + userId, data.history.map(normalizeLoan));
+  if (data.freeSavings) {
+    const o = readJSON('freeSavings', {});
+    o[userId] = data.freeSavings;
+    writeJSON('freeSavings', o);
+  }
+  if (data.settledSavings) {
+    const o = readJSON('settledSavings', {});
+    o[userId] = data.settledSavings;
+    writeJSON('settledSavings', o);
+  }
+  if (data.user && data.user.photo) {
+    const o = readJSON('userPhotos', {});
+    o[userId] = data.user.photo;
+    writeJSON('userPhotos', o);
+  }
+  return true;
+}
+
 /* ================= آیکون‌ها ================= */
 const ICONS = {
   home:'<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5"/>',
@@ -703,7 +788,7 @@ function tone(f, t0, dur, vol=.15, type='sine', attack=.03){
 function playStartup(){
   if (!soundOn() || !audio()) return;
   const t = AC.currentTime + .05;
-  [130.81, 196, 261.63, 329.63].forEach((f, i) => tone(f, t, 3.2, .06, 'sine', .6 + i*.05));         // پد نرم
+  [130.81, 196, 261.63, 329.63].forEach((f, i) => tone(f, t, 3.2, .06, 'sine', .6 + i*.05));
   [[523.25,0],[659.25,.15],[783.99,.3],[987.77,.47],[1318.5,.66]].forEach(([f, d]) => { tone(f, t + d, 1.8, .12, 'triangle'); tone(f*2, t + d, 1.2, .03, 'sine'); });
   tone(1567.98, t + 1, 2, .05, 'sine', .1);
 }
@@ -718,7 +803,7 @@ let currentUser = null;
 let currentLoan = null, viewingHistory = false, locked = true;
 let stack = ['home'];
 const ROOTS = ['home','loans','savings','history','profile'];
-const getLoans = () => currentUser ? readJSON('loans_' + currentUser.id, []) : [];
+const getLoans = () => currentUser ? readJSON('loans_' + currentUser.id, []).map(normalizeLoan) : [];
 const putLoans = l => { if (currentUser){ writeJSON('loans_' + currentUser.id, l); markDirty(); } };
 const getHist  = () => currentUser ? readJSON('history_' + currentUser.id, []) : [];
 const putHist  = h => { if (currentUser){ writeJSON('history_' + currentUser.id, h); markDirty(); } };
@@ -732,10 +817,8 @@ function saveUser(){ const i = allUsers.findIndex(u => u.id === currentUser.id);
 const payAmt = (l, i) => l.payments[i].amount ?? l.installmentAmount;
 const paidSum = l => l.payments.reduce((s, p, i) => s + (p.paid ? payAmt(l, i) : 0), 0);
 const remaining = l => l.payments.every(p => p.paid) ? 0 : Math.max(0, l.totalLoanAmount - paidSum(l));
-// سررسید هر قسط: بازهٔ ۱ تا ۵ هر ماه شمسی (آخرین مهلت: روز پنجم)
 const dueDate = (l, i) => { const p = jparts(new Date(l.id)), idx = p.y * 12 + (p.m - 1) + i + 1; return j2g(Math.floor(idx / 12), idx % 12 + 1, 5); };
 const dueLabel = d => '۱ تا ۵ ' + new Date(d).toLocaleDateString('fa-IR', {month:'long'}) + ' ' + fa(jparts(new Date(d)).y);
-// قانون پس‌انداز: برای هر وام در هر ماه شمسی فقط یک‌بار پس‌انداز ثبت می‌شود (حتی اگر چند قسط در همان ماه پرداخت شود)
 const savOf = (l, i) => { const p = l.payments[i]; return p && p.paid ? (p.sav !== undefined ? p.sav : l.totalMonthlySaving) : 0; };
 const savSum = l => l.payments.reduce((s, p, i) => s + savOf(l, i), 0);
 const monthHasSaving = l => { const mk = monthKey(); return l.payments.some(p => p.paid && p.mk === mk && p.sav > 0); };
@@ -746,6 +829,24 @@ function stats(){
   const active = loans.reduce((s, l) => s + savSum(l), 0);
   const settled = getSettled().reduce((s, x) => s + (x.amount || 0), 0), freeS = getFree().reduce((s, x) => s + (x.amount || 0), 0);
   return {loans, used, free, active, settled, freeS, total: active + settled + freeS};
+}
+
+/* ===== ناهمگام‌سازی خودکار ===== */
+let syncTimer = null;
+function markDirty(){
+  if (!currentUser) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => {
+    const payload = {
+      user: currentUser,
+      loans: getLoans(),
+      history: getHist(),
+      freeSavings: getFree(),
+      settledSavings: getSettled(),
+      photo: getPhoto(currentUser)
+    };
+    syncUserToServer(currentUser.id, payload);
+  }, 1500);
 }
 
 /* ================= تم ================= */
@@ -916,13 +1017,13 @@ let exiting = false;
 function showExit(){ document.querySelectorAll('#exitDlg .ex-em').forEach((e, i) => e.innerHTML = emblem(i ? 'prophet' : 'quran', i ? 34 : 34)); $('exitDlg').classList.add('on'); }
 function hideExit(){ $('exitDlg').classList.remove('on', 'bye'); }
 async function doExit(){
-  exiting = true; try { await flushSync(); } catch {} try { window.close(); } catch {}
+  exiting = true; try { await flushPending(); } catch {} try { window.close(); } catch {}
   try { history.go(-history.length); } catch {}
   setTimeout(() => { $('exitDlg').classList.add('bye'); }, 500);
 }
 window.addEventListener('popstate', () => { if (exiting) return; if (!locked){ back(); if (currentUser) history.pushState({}, ''); } });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
-document.addEventListener('visibilitychange', () => { if (!document.hidden){ checkAlarms(); if (currentUser && !locked) syncNow(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden){ checkAlarms(); if (currentUser && !locked) hydrateFromServer(currentUser.id); } });
 function openHelp(){
   openSheet('راهنما', `<div class="row" onclick="closeSheet();setTimeout(startTour,350)"><div class="ric fill">${ic('book',24)}</div><div class="rmain"><b>راهنمای گام‌به‌گام برنامه</b><small>آشنایی با بخش‌های مهم</small></div><div class="rend">${ic('chev',18)}</div></div>
     <div class="row" onclick="closeSheet();about()"><div class="ric soft">${ic('info',24)}</div><div class="rmain"><b>دربارهٔ ما</b><small>قرض‌الحسنه حضرت جوادالائمه (ع)</small></div><div class="rend">${ic('chev',18)}</div></div>`);
@@ -933,8 +1034,8 @@ function about(){ info({icon:'leaf', title:'قرض‌الحسنه حضرت جو�
 const eyeHidden = () => lget('eyeHidden', '0') === '1';
 function toggleEye(){ lset('eyeHidden', eyeHidden() ? '0' : '1'); render('home', true); }
 function promoArt(){ return `<svg class="art" viewBox="0 0 130 110" fill="none"><ellipse cx="62" cy="96" rx="48" ry="9" fill="#000" opacity=".18"/><g><ellipse cx="62" cy="84" rx="34" ry="10" fill="#f0cf6e"/><rect x="28" y="66" width="68" height="18" fill="#d4a62a"/><ellipse cx="62" cy="66" rx="34" ry="10" fill="#f6dc8a"/><rect x="34" y="46" width="56" height="18" fill="#d4a62a"/><ellipse cx="62" cy="46" rx="28" ry="8" fill="#f6dc8a"/><circle cx="62" cy="22" r="17" fill="#f6dc8a" stroke="#c99a1d" stroke-width="3"/><path d="M62 12c-5 7-5 14 0 20 5-6 5-13 0-20z" fill="#c99a1d"/></g></svg>`; }
+
 /* ================= حدیث تایپی خانه ================= */
-// نمادها فقط تزئینی‌اند (بدون تصویر اشخاص): هلال و ستاره برای پیامبر (ص)، ذوالفقار برای اهل‌بیت (ع)، کتاب گشوده برای قرآن
 const HADITHS = [
   {k:'quran', who:'قرآن کریم', src:'سورهٔ حدید، آیهٔ ۱۱', ar:'مَن ذَا الَّذِي يُقْرِضُ اللَّهَ قَرْضًا حَسَنًا فَيُضَاعِفَهُ لَهُ وَلَهُ أَجْرٌ كَرِيمٌ', fa:'کیست که به خدا قرض نیکو دهد تا آن را برای او چند برابر کند، و برای او پاداشی ارجمند است؟'},
   {k:'quran', who:'قرآن کریم', src:'سورهٔ بقره، آیهٔ ۲۴۵', ar:'مَّن ذَا الَّذِي يُقْرِضُ اللَّهَ قَرْضًا حَسَنًا فَيُضَاعِفَهُ لَهُ أَضْعَافًا كَثِيرَةً', fa:'کیست که به خدا قرض نیکو دهد تا خدا آن را برای او چندین برابر کند؟'},
@@ -1188,7 +1289,6 @@ function openImport(tab, keep){
   openSheet('ورود اطلاعات قبلی', `<div class="cloud-note">${ic('info',20)}<div>اگر وام‌ها یا پس‌اندازهایتان را قبلاً در دفتر یا Excel می‌نوشتید، اینجا وارد کنید. حساب‌های وامی: <b>${fa(currentUser.loanAccounts || 0)}</b> (آزاد: ${fa(s.free)}). اگر حساب کم باشد خودکار زیاد می‌شود (حداکثر ${fa(MAX_ACCOUNTS)}).</div></div>
     <div class="imtabs">${tabs.map(([k, n]) => `<button class="${t === k ? 'on' : ''}" onclick="openImport('${k}',true)">${n}</button>`).join('')}</div>${form}`, keep);
 }
-// ساخت یک وام از مقادیر ورودی؛ نتیجه {err} یا {loan, settled}
 function buildImported(kind, o, ctx){
   const n = o.n, total = o.total, acc = o.acc;
   if (!o.title) o.title = kind === 'settled' ? 'وام تسویه‌شده' : 'وام قبلی';
@@ -1216,7 +1316,6 @@ function buildImported(kind, o, ctx){
   }
   return {loan};
 }
-// ثبت دسته‌ای: rows = [{kind, ...}] ؛ خروجی {ok, errs, raised}
 function importRows(rows){
   const loans = getLoans(), hist = getHist(), sett = getSettled(), free = getFree(), ctx = {k: 0}, errs = []; let ok = 0, raised = 0;
   let used = loans.reduce((s, l) => s + l.activeAccounts, 0), accounts = currentUser.loanAccounts || 0;
@@ -1254,7 +1353,7 @@ function parseImportText(text, kind){
   lines.forEach((ln, i) => {
     const c = ln.split(ln.includes('\t') ? '\t' : /[,،;؛]/).map(x => x.trim().replace(/^"|"$/g, ''));
     if (kind === 'free'){
-      if (isNaN(parseNum(c[0])) && i === 0) return;   // سطر عنوان
+      if (isNaN(parseNum(c[0])) && i === 0) return;
       rows.push({kind, line: i + 1, amt: parseNum(c[0]), date: c[1] || '', note: c[2] || ''});
     } else {
       if (isNaN(parseNum(c[2])) && i === 0) return;
@@ -1295,6 +1394,7 @@ function renderProfile(){
       ${hadithCard().replace('class="promo hpromo"', 'class="promo hpromo rise" style="margin-top:0"')}
       <div class="sec rise">تنظیمات</div>
       ${R('book','راهنمای برنامه','آموزش گام‌به‌گام بخش‌ها','startTour()')}
+      ${R('cloud','همگام‌سازی سرور','ارسال و دریافت داده‌ها از Google Sheets','manualSync()')}
       ${standalone ? '' : R('app','نصب برنامه','افزودن به صفحهٔ اصلی گوشی','doInstall()')}
       ${R('user','جزئیات حساب','اطلاعات شخصی و حساب‌ها','openDetails()')}
       ${R('upload','ورود اطلاعات قبلی','وام‌ها و پس‌اندازهای دفتر یا Excel','openImport()')}
@@ -1305,6 +1405,27 @@ function renderProfile(){
       ${R('logout','خروج از حساب','اطلاعات حفظ می‌شود','logout()', 'red')}
     </div>`;
   typeHadith();
+}
+function manualSync(){
+  if (!currentUser) return toast('ابتدا وارد شوید','warn');
+  toast('در حال همگام‌سازی با سرور…');
+  const payload = {
+    user: currentUser,
+    loans: getLoans(),
+    freeSavings: getFree(),
+    settledSavings: getSettled(),
+    photo: getPhoto(currentUser)
+  };
+  syncUserToServer(currentUser.id, payload).then(ok => {
+    if (ok) {
+      hydrateFromServer(currentUser.id).then(() => {
+        render(stack[stack.length-1], true);
+        toast('همگام‌سازی انجام شد');
+      });
+    } else {
+      toast('خطا در همگام‌سازی: ' + (syncState.lastError || 'شبکه'), 'err');
+    }
+  });
 }
 function openDetails(){
   const u = currentUser;
@@ -1320,12 +1441,12 @@ function openAccounts(){
 async function switchUser(id){
   const u = allUsers.find(x => x.id === id); if (!u) return;
   if (currentUser && currentUser.id === id){ closeSheet(); return; }
-  closeSheet(); await flushSync(); currentUser = null; stack = ['home']; gateUser = u; showGate('known');
+  closeSheet(); await flushPending(); currentUser = null; stack = ['home']; gateUser = u; showGate('known');
 }
 function openRegister(){ ['regFirst','regLast','regUser','regPw','regPw2'].forEach(i => $(i).value = ''); $('pwBar').style.width = '0'; $('userHint').className = 'hint'; $('pwHint').className = 'hint'; cloudNote(); go('register'); }
 function cloudNote(){
-  $('cloudNote').className = 'cloud-note rise' + (cloudOn() ? '' : ' warn');
-  $('cloudNote').innerHTML = cloudOn() ? `${ic('cloud',20)}<div>با همین نام کاربری و رمز از هر گوشی یا رایانه‌ای وارد می‌شوید؛ اطلاعات شما روی سرور ذخیره می‌شود.</div>` : `${ic('alert',20)}<div>اتصال به سرور تنظیم نشده است و حساب فعلاً فقط روی همین دستگاه می‌ماند.</div>`;
+  $('cloudNote').className = 'cloud-note rise';
+  $('cloudNote').innerHTML = `${ic('cloud',20)}<div>با همین نام کاربری و رمز، داده‌های شما روی سرور Google Sheets ذخیره می‌شود و از هر دستگاهی قابل دسترسی است.</div>`;
 }
 function togglePw(id, btn){ const el = $(id), show = el.type === 'password'; el.type = show ? 'text' : 'password'; btn.innerHTML = ic(show ? 'eyeOff' : 'eye', 20); }
 function chkUser(){
@@ -1347,15 +1468,13 @@ async function submitRegister(){
   if (pw.length < 6) return toast('رمز عبور حداقل ۶ کاراکتر باشد','warn');
   if (pw !== pw2) return toast('تکرار رمز با رمز یکسان نیست','warn');
   if (allUsers.some(u => u.id === un)) return toast('این نام کاربری قبلاً گرفته شده است','warn');
-  if (!hasCrypto()) return toast('این مرورگر از رمزنگاری پشتیبانی نمی‌کند','err');
   audio(); btn.disabled = true;
   try {
-    let offline = false;
-    if (cloudOn()){ try { const a = await rpc('qh_available', {p_user: un}); if (a.status === 'ok' && a.available === false){ toast('این نام کاربری قبلاً گرفته شده است','warn'); return; } } catch { offline = true; } }
     const salt = newSalt(), d = await derive(pw, salt);
     const u = {id: un, username: un, firstName: fn, lastName: ln, salt, verifier: d.verifier, loanAccounts: 0, createdAt: todayStr()};
-    allUsers.push(u); currentUser = u; lset('sk_' + un, d.key); saveUser(); enterApp(true);
-    if (offline) setTimeout(() => toast('ارتباط با سرور برقرار نشد؛ بعداً همگام می‌شود','warn'), 3500);
+    allUsers.push(u); currentUser = u; lset('sk_' + un, d.key); saveUser();
+    await syncUserToServer(u.id, {user: u, loans: [], history: [], freeSavings: [], settledSavings: []});
+    enterApp(true);
   } catch { toast('ایجاد حساب انجام نشد','err'); } finally { btn.disabled = false; }
 }
 function openCred(){
@@ -1372,10 +1491,8 @@ async function submitCred(){
   if (!USER_RE.test(un)) return toast('نام کاربری انگلیسی معتبر وارد کنید','warn');
   if (pw.length < 6) return toast('رمز عبور حداقل ۶ کاراکتر باشد','warn');
   if (allUsers.some(u => u.id === un)) return toast('این نام کاربری قبلاً گرفته شده است','warn');
-  if (!hasCrypto()) return toast('این مرورگر از رمزنگاری پشتیبانی نمی‌کند','err');
   $('crBtn').disabled = true;
   try {
-    if (cloudOn()){ try { const a = await rpc('qh_available', {p_user: un}); if (a.status === 'ok' && a.available === false){ toast('این نام کاربری قبلاً گرفته شده است','warn'); return; } } catch {} }
     const salt = newSalt(), d = await derive(pw, salt), old = currentUser.id;
     migrateId(old, un);
     currentUser = {...currentUser, id: un, username: un, salt, verifier: d.verifier}; delete currentUser.legacy;
@@ -1396,14 +1513,13 @@ function handlePhoto(e){
 }
 async function logout(){
   const ok = await ask({icon:'logout', kind:'warn', title:'خروج از حساب', text:'اطلاعات شما حفظ می‌شود و با نام کاربری و رمز می‌توانید دوباره وارد شوید.', yes:'خروج'}); if (!ok) return;
-  await flushSync(); gateUser = currentUser; currentUser = null; stack = ['home']; showGate('known');
+  await flushPending(); gateUser = currentUser; currentUser = null; stack = ['home']; showGate('known');
 }
 async function deleteAccount(){
-  closeSheet(); const cloudToo = cloudOn() && currentUser.username && lget('sk_' + currentUser.id, '');
-  let ok = await ask({icon:'alert', kind:'danger', title:'حذف حساب', text:'تمام وام‌ها، تاریخچه و پس‌اندازهای این حساب برای همیشه پاک می‌شود' + (cloudToo ? ' و نسخهٔ ابری آن هم حذف خواهد شد.' : '.'), yes:'ادامه'}); if (!ok) return;
+  closeSheet();
+  let ok = await ask({icon:'alert', kind:'danger', title:'حذف حساب', text:'تمام وام‌ها، تاریخچه و پس‌اندازهای این حساب برای همیشه پاک می‌شود.', yes:'ادامه'}); if (!ok) return;
   ok = await ask({icon:'alert', kind:'danger', title:'آخرین اخطار', text:'این کار قابل بازگشت نیست. مطمئنید؟', yes:'بله، مطمئنم', no:'منصرف شدم'}); if (!ok) return;
-  const id = currentUser.id, un = currentUser.username;
-  if (cloudToo){ try { const r = await rpc('qh_delete', {p_user: un, p_verifier: currentUser.verifier}); if (r.status !== 'ok' && r.status !== 'not_found') throw 0; } catch { toast('حذف نسخهٔ ابری انجام نشد','warn'); } }
+  const id = currentUser.id;
   ['loans_','history_','tour_','sk_'].forEach(pf => localStorage.removeItem(pf + id));
   ['freeSavings','settledSavings','userPhotos','syncmeta'].forEach(k => { const o = readJSON(k, {}); delete o[id]; writeJSON(k, o); });
   allUsers = allUsers.filter(u => u.id !== id); writeJSON('users', allUsers); if (lget('lastUser','') === id) localStorage.removeItem('lastUser');
@@ -1436,7 +1552,7 @@ function submitOpenAcc(){
   info({icon:'check', title:'حساب‌ها افتتاح شد', text:`${fa(n)} حساب وامی با موفقیت افتتاح شد.` + (init > 0 ? `\nپس‌انداز اولیه ${fmt(init)} ثبت شد.` : '')}).then(() => goRoot('home'));
 }
 function initLoanSelects(){
-  $('loanAmount').innerHTML = [10,20,30,40,50,60,70,80].map(m => `<option value="${m*1000000}" ${m===50?'selected':''}>${fa(m)} میلیون ریال</option>`).join('');
+  $('loanAmount').innerHTML = [10,20,30,40,50,60,70,80,90].map(m => `<option value="${m*1000000}" ${m===50?'selected':''}>${fa(m)} میلیون ریال</option>`).join('');
   $('instCount').innerHTML = Array.from({length:20}, (_, i) => `<option value="${i+1}" ${i===11?'selected':''}>${fa(i+1)} قسط</option>`).join('');
 }
 function openLoanForm(){
@@ -1486,7 +1602,6 @@ function renderDetail(){
     <div class="sheet"><div class="sec rise">اقساط</div>${rows}</div>`;
 }
 function persistLoan(l){ const all = getLoans(), i = all.findIndex(x => x.id === l.id); if (i > -1){ all[i] = l; putLoans(all); } }
-// وقتی در همین ماه برای این وام پس‌انداز ثبت شده، از کاربر می‌پرسیم برای این پرداخت هم ثبت شود یا نه
 async function askSaving(){
   const yes = await ask({icon:'coins', kind:'warn', title:'پس‌انداز این ماه', text:'برای این وام در همین ماه شمسی قبلاً پس‌انداز ثبت شده است.\nبرای این پرداخت هم پس‌انداز ثبت شود؟\n(مثلاً اگر قسط اول را اول ماه و دومی را آخر همین ماه می‌دهید، معمولاً نیازی نیست.)', yes:'بله، ثبت شود', no:'نه، فقط قسط'});
   return yes ? currentLoan.totalMonthlySaving : 0;
@@ -1537,7 +1652,6 @@ function zipStore(files){
 }
 const xmlEsc = t => String(t).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '');
 const colName = i => { let n = '', k = i + 1; while (k > 0){ const r = (k - 1) % 26; n = String.fromCharCode(65 + r) + n; k = Math.floor((k - 1) / 26); } return n; };
-// rows: آرایه‌ای از آرایه‌ها (ردیف اول عنوان)؛ عدد → سلول عددی، متن → متنی؛ widths: عرض ستون‌ها
 function makeXlsx(sheet, rows, widths){
   const sr = rows.map((r, ri) => `<row r="${ri + 1}"${ri === 0 ? ' ht="24" customHeight="1"' : ''}>` + r.map((v, ci) => {
     const ref = colName(ci) + (ri + 1), st = ri === 0 ? 1 : (typeof v === 'number' ? 2 : 3);
@@ -1556,7 +1670,6 @@ function makeXlsx(sheet, rows, widths){
   ]);
 }
 function downloadBlob(blob, name){ const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }
-// خواندن فایل xlsx (ZIP با deflate) و برگرداندن ردیف‌ها به‌صورت متن جداشده با Tab
 async function readXlsx(file){
   const buf = new Uint8Array(await file.arrayBuffer()), dv = new DataView(buf.buffer); let e = buf.length - 22;
   while (e >= 0 && dv.getUint32(e, true) !== 0x06054b50) e--; if (e < 0) throw new Error('zip');
@@ -1573,7 +1686,6 @@ async function readXlsx(file){
     lines.push(Array.from(cells, x => x == null ? '' : String(x).replace(/[\t\n]/g, ' ')).join('\t')); });
   return lines.join('\n');
 }
-
 function exportCSV(){
   const l = currentLoan; if (!l) return;
   const rows = [['قسط', 'سررسید', 'مبلغ قسط (ریال)', 'پس‌انداز (ریال)', 'جمع (ریال)', 'وضعیت', 'تاریخ پرداخت']];
@@ -1597,14 +1709,7 @@ function renderHistory(){
     <div class="sheet">${h.length ? h.map(l => `<div class="row rise" onclick="openHistoryLoan(${l.id})"><div class="ric green">${ic('checkCircle',24)}</div><div class="rmain"><b>${esc(l.title || 'وام')}</b><small>${esc(l.borrower)} · تسویه ${esc(l.settledAt || '')}</small></div><div class="rend"><b>${fnum(l.totalLoanAmount)}</b><small>ریال · ${fa(l.activeAccounts)} حساب</small></div><button class="mini-del" style="margin-right:8px" onclick="event.stopPropagation();deleteHistLoan(${l.id})" aria-label="حذف">${ic('trash',16)}</button></div>`).join('') : `<div class="empty rise"><div class="eico">${ic('inbox',34)}</div>هنوز وامی تسویه نشده است</div>`}</div>`;
 }
 
-/* ================= رمزنگاری و همگام‌سازی ابری ================= */
-// ===== اتصال به Supabase (فقط یک‌بار) =====
-// مقدار Project URL و کلید عمومی (anon / publishable) پروژهٔ خودتان را بین گیومه‌ها بگذارید (Supabase ← Project Settings ← API).
-// دستورهای سرور در فایل supabase.sql است. اگر خالی بماند، برنامه فقط روی همین دستگاه کار می‌کند.
-const CLOUD_URL_DEFAULT = '', CLOUD_KEY_DEFAULT = '';
-const cloudUrl = () => CLOUD_URL_DEFAULT.trim().replace(/\/+$/, '');
-const cloudKey = () => CLOUD_KEY_DEFAULT.trim();
-const cloudOn = () => !!(cloudUrl() && cloudKey());
+/* ================= رمزنگاری و ورود ================= */
 const USER_RE = /^[a-z][a-z0-9_]{2,19}$/;
 const hasCrypto = () => !!(window.crypto && crypto.subtle);
 const TE = new TextEncoder(), TD = new TextDecoder();
@@ -1614,70 +1719,9 @@ const newSalt = () => b64(crypto.getRandomValues(new Uint8Array(16)));
 async function derive(pw, salt){
   const km = await crypto.subtle.importKey('raw', TE.encode(pw), 'PBKDF2', false, ['deriveBits']);
   const bits = new Uint8Array(await crypto.subtle.deriveBits({name:'PBKDF2', hash:'SHA-256', salt: unb64(salt), iterations: 150000}, km, 512));
-  return {verifier: b64(bits.slice(0, 32)), key: b64(bits.slice(32))};   // نیمهٔ اول: تأیید رمز · نیمهٔ دوم: کلید رمزنگاری داده
-}
-const aesKey = (k, use) => crypto.subtle.importKey('raw', unb64(k), 'AES-GCM', false, [use]);
-async function encJSON(obj, k){ const iv = crypto.getRandomValues(new Uint8Array(12)); const ct = await crypto.subtle.encrypt({name:'AES-GCM', iv}, await aesKey(k, 'encrypt'), TE.encode(JSON.stringify(obj))); return {iv: b64(iv), ct: b64(ct)}; }
-async function decJSON(bl, k){ return JSON.parse(TD.decode(await crypto.subtle.decrypt({name:'AES-GCM', iv: unb64(bl.iv)}, await aesKey(k, 'decrypt'), unb64(bl.ct)))); }
-async function rpc(fn, args, cfg){
-  const url = (cfg ? cfg.url : cloudUrl()), key = (cfg ? cfg.key : cloudKey());
-  const ac = new AbortController(), t = setTimeout(() => ac.abort(), 12000);
-  const h = {'Content-Type':'application/json', apikey: key}; if (key.startsWith('eyJ')) h.Authorization = 'Bearer ' + key;
-  try { const r = await fetch(url + '/rest/v1/rpc/' + fn, {method:'POST', cache:'no-store', headers:h, body: JSON.stringify(args || {}), signal: ac.signal}); if (!r.ok) throw new Error('http ' + r.status); return await r.json(); }
-  finally { clearTimeout(t); }
+  return {verifier: b64(bits.slice(0, 32)), key: b64(bits.slice(32))};
 }
 
-const metaAll = () => readJSON('syncmeta', {});
-const metaGet = id => metaAll()[id || currentUser.id] || {};
-function metaSet(m, id){ id = id || currentUser.id; const o = metaAll(); o[id] = {...(o[id] || {}), ...m}; writeJSON('syncmeta', o); }
-function snapshot(){ const u = currentUser; return {profile:{firstName:u.firstName, lastName:u.lastName, loanAccounts:u.loanAccounts || 0, createdAt:u.createdAt}, loans:getLoans(), hist:getHist(), free:getFree(), settled:getSettled(), photo:getPhoto(u)}; }
-function applySnapshot(id, sn){
-  writeJSON('loans_' + id, sn.loans || []); writeJSON('history_' + id, sn.hist || []);
-  const setMap = (k, v) => { const o = readJSON(k, {}); if (v === null || v === undefined) delete o[id]; else o[id] = v; writeJSON(k, o); };
-  setMap('freeSavings', sn.free || []); setMap('settledSavings', sn.settled || []); setMap('userPhotos', sn.photo || null);
-}
-let syncTimer = null, syncBusy = false;
-function syncReady(){ return !!(currentUser && cloudOn() && currentUser.username); }
-function setSync(st, at){ lset('syncState', st); if (at) lset('syncAt', at); if (currentUser && $('p-profile').classList.contains('active')) render('profile', true); }
-function markDirty(){ if (!currentUser) return; metaSet({updatedAt: Date.now(), dirty: true}); clearTimeout(syncTimer); syncTimer = setTimeout(() => syncNow(), 1500); }
-async function flushSync(){ clearTimeout(syncTimer); if (currentUser && syncReady() && metaGet().dirty) await syncNow(); }
-async function pushCloud(key, force){
-  const u = currentUser, upd = metaGet().updatedAt || Date.now();
-  const r = await rpc('qh_push', {p_user: u.username, p_verifier: u.verifier, p_snapshot: snapshot(), p_updated: upd, p_force: !!force});
-  if (r.status === 'ok') metaSet({dirty: false, updatedAt: upd});
-  return r;
-}
-async function syncNow(manual){
-  if (!syncReady()){ if (manual) toast(!cloudOn() ? 'ابتدا اتصال همگام‌سازی را تنظیم کنید' : 'ابتدا برای حساب نام کاربری و رمز تعیین کنید', 'warn'); return; }
-  if (syncBusy) return; syncBusy = true; let changed = false; const me = currentUser.id;
-  try {
-    setSync('pending'); const key = lget('sk_' + me), u0 = currentUser, m = metaGet();
-    const rec = await rpc('qh_login', {p_user: u0.username, p_verifier: u0.verifier});
-    if (rec.status === 'not_found'){
-      if (!m.updatedAt) metaSet({updatedAt: Date.now()});
-      const upd = metaGet().updatedAt;
-      const rr = await rpc('qh_register', {p_user: u0.username, p_salt: u0.salt, p_verifier: u0.verifier, p_snapshot: snapshot(), p_updated: upd});
-      if (rr.status === 'ok') metaSet({dirty: false, updatedAt: upd});
-      else { setSync(rr.status === 'taken' ? 'conflict' : 'err'); if (manual) toast(rr.status === 'taken' ? 'این نام کاربری در سرور متعلق به حساب دیگری است' : 'ثبت در سرور انجام نشد','err'); return; }
-    } else if (rec.status === 'invalid' || rec.status === 'locked'){
-      setSync('conflict'); if (manual) toast(rec.status === 'locked' ? 'به‌دلیل تلاش‌های ناموفق، چند دقیقه صبر کنید' : 'رمز یا نام کاربری با سرور هم‌خوانی ندارد','err'); return;
-    } else if (rec.status !== 'ok') throw new Error(rec.status);
-    else if (rec.updatedAt > (m.updatedAt || 0)){
-      const sn = rec.snapshot; applySnapshot(me, sn);
-      const u = {...currentUser, ...sn.profile}; currentUser = u; allUsers = allUsers.map(x => x.id === me ? u : x); writeJSON('users', allUsers);
-      metaSet({updatedAt: rec.updatedAt, dirty: false}); changed = true;
-    } else if (m.dirty || (m.updatedAt || 0) > rec.updatedAt){ const pr = await pushCloud(key); if (pr.status !== 'ok' && pr.status !== 'stale') throw new Error(pr.status); }
-    setSync('ok', Date.now()); if (manual) toast('همگام‌سازی انجام شد');
-  } catch (e){ setSync('err'); if (manual) toast('اتصال به سرور برقرار نشد','err'); }
-  finally { syncBusy = false; }
-  if (changed && currentUser && currentUser.id === me){ render(stack[stack.length-1], true); toast('اطلاعات از سرور به‌روز شد'); }
-}
-const syncText = () => {
-  if (!cloudOn()) return 'غیرفعال · برای ورود از چند دستگاه فعال کنید';
-  if (!currentUser.username) return 'ابتدا نام کاربری و رمز تعیین کنید';
-  const st = lget('syncState', 'off'), at = +lget('syncAt', 0), t = at ? new Date(at).toLocaleTimeString('fa-IR', {hour:'2-digit', minute:'2-digit'}) : '';
-  return ({ok:'فعال · آخرین همگام‌سازی ' + t, pending:'در حال همگام‌سازی…', err:'خطا در اتصال · دوباره تلاش می‌شود', conflict:'تعارض نام کاربری با سرور', off:'فعال'})[st] || 'فعال';
-};
 /* ================= صفحه ورود (Gate) ================= */
 let gateUser = null, gateMode = 'welcome', gateBack = 'welcome';
 const eyeBtn = id => `<button type="button" class="g-eye" onclick="togglePw('${id}',this)">${ic('eye',20)}</button>`;
@@ -1688,9 +1732,9 @@ function showGate(mode){
   if (mode === 'known' && !gateUser) mode = allUsers.length ? 'full' : 'welcome';
   gateMode = mode; gateBack = mode;
   const g = $('gate'), logo = `<div class="g-logo">${ic('leaf',46)}</div><div class="g-title">قرض‌الحسنه حضرت جوادالائمه (ع)</div>`;
-  const foot = `<div class="g-hadith">${HADITH}<div class="g-ver">نسخه ۵٫۰</div></div>`;
+  const foot = `<div class="g-hadith">${HADITH}<div class="g-ver">نسخه ۵٫۰ · متصل به سرور</div></div>`;
   const enter = 'onkeydown="if(event.key===\'Enter\')gateLogin()"';
-  const cloudLink = cloudOn() ? '' : `<div class="g-sub" style="margin-top:14px;font-size:.74rem;color:#ffd9a0;text-align:center;max-width:320px;line-height:1.9">اتصال به سرور تنظیم نشده است؛ حساب‌ها فقط روی همین دستگاه می‌مانند.</div>`;
+  const cloudLink = `<div class="g-sub" style="margin-top:14px;font-size:.74rem;color:#c9e2ff;text-align:center;max-width:320px;line-height:1.9">اطلاعات شما به‌صورت آنلاین روی سرور Google Sheets ذخیره می‌شود.</div>`;
   let body;
   if (mode === 'known'){
     const u = gateUser, needPw = !!u.verifier;
@@ -1711,7 +1755,7 @@ function showGate(mode){
     body = `${logo}<div class="g-feats">
       <div class="g-feat" style="animation-delay:.1s"><div class="fi">${ic('bank',22)}</div><div><b>حساب‌های وامی</b><small>تا ۱۴ حساب با پس‌انداز ماهیانه</small></div></div>
       <div class="g-feat" style="animation-delay:.2s"><div class="fi">${ic('bell',22)}</div><div><b>آلارم اقساط</b><small>یادآوری یک روز قبل از سررسید</small></div></div>
-      <div class="g-feat" style="animation-delay:.3s"><div class="fi">${ic('cloud',22)}</div><div><b>ورود از هر دستگاه</b><small>با نام کاربری و رمز عبور</small></div></div></div>
+      <div class="g-feat" style="animation-delay:.3s"><div class="fi">${ic('cloud',22)}</div><div><b>ذخیره‌سازی ابری</b><small>روی سرور Google Sheets</small></div></div></div>
       <button class="g-btn" onclick="gateRegister()" style="margin-top:26px">${ic('plus',22)}ایجاد حساب کاربری</button>
       <button class="g-btn ghost" onclick="showGate('full')">${ic('user',22)}ورود با نام کاربری</button>${cloudLink}`;
   }
@@ -1743,17 +1787,16 @@ async function authLogin(un, pw){
   if (!hasCrypto()) throw 'این مرورگر از رمزنگاری پشتیبانی نمی‌کند';
   let u = allUsers.find(x => x.id === un);
   if (u && u.verifier){ const d = await derive(pw, u.salt); if (d.verifier !== u.verifier) throw 'نام کاربری یا رمز اشتباه است'; lset('sk_' + u.id, d.key); return u; }
-  if (!cloudOn()) throw 'این حساب روی این دستگاه نیست. برای ورود از دستگاه جدید، «تنظیم همگام‌سازی ابری» را بزنید.';
-  let sl, rec; try { sl = await rpc('qh_salt', {p_user: un}); } catch { throw 'اتصال به سرور برقرار نشد'; }
-  if (!sl || sl.status !== 'ok') throw 'نام کاربری معتبر نیست';
-  const d = await derive(pw, sl.salt);
-  try { rec = await rpc('qh_login', {p_user: un, p_verifier: d.verifier}); } catch { throw 'اتصال به سرور برقرار نشد'; }
-  if (rec.status === 'locked') throw 'تلاش‌های ناموفق زیاد بود؛ ۱۵ دقیقه بعد دوباره امتحان کنید';
-  if (rec.status !== 'ok') throw 'نام کاربری یا رمز اشتباه است';
-  const sn = rec.snapshot; if (!sn || !sn.profile) throw 'خواندن اطلاعات حساب ممکن نشد';
-  u = {id: un, username: un, salt: rec.salt, verifier: d.verifier, ...sn.profile};
-  allUsers = allUsers.filter(x => x.id !== un); allUsers.push(u); writeJSON('users', allUsers); lset('sk_' + un, d.key);
-  applySnapshot(un, sn); metaSet({updatedAt: rec.updatedAt, dirty: false}, un);
+  // اگر کاربر محلی نبود، از سرور بگیر
+  const serverData = await loadUserFromServer(un);
+  if (!serverData || !serverData.user) throw 'این حساب پیدا نشد. ابتدا ثبت‌نام کنید.';
+  const su = serverData.user;
+  const d = await derive(pw, su.salt || '');
+  // اعتبارسنجی ساده: اگر salt موجود بود و verifier تطابق داشت
+  if (su.verifier && d.verifier !== su.verifier) throw 'نام کاربری یا رمز اشتباه است';
+  u = {...su, id: un, username: un};
+  allUsers = allUsers.filter(x => x.id !== un); allUsers.push(u); writeJSON('users', allUsers); lset('sk_' + un, d.key || '');
+  await hydrateFromServer(un);
   return u;
 }
 function gateRegister(){ hideGate(); stack = ['register']; openRegisterFromGate(); }
@@ -1763,7 +1806,23 @@ function openRegisterFromGate(){ ['regFirst','regLast','regUser','regPw','regPw2
 const tourDone = () => currentUser && lget('tour_' + currentUser.id, '0') === '1';
 function enterApp(first){
   audio(); hideGate(); pickHadith(); stack = ['home']; history.pushState({}, ''); render('home');
-  playStartup(); showWelcome(); setTimeout(() => syncNow(), 900);
+  playStartup(); showWelcome();
+  (async () => {
+    const hasLocalData = getLoans().length || getHist().length || getFree().length || getSettled().length;
+    if (hasLocalData) {
+      const localPayload = {
+        user: currentUser,
+        loans: getLoans(),
+        history: getHist(),
+        freeSavings: getFree(),
+        settledSavings: getSettled(),
+        photo: getPhoto(currentUser)
+      };
+      await syncUserToServer(currentUser.id, localPayload);
+    }
+    await hydrateFromServer(currentUser.id);
+    if (currentUser) render(stack[stack.length-1], true);
+  })();
   setTimeout(() => {
     if (first || !tourDone()) startTour(afterTour);
     else { locked = false; checkAlarms(); setTimeout(() => maybeShowInstall(), 2200); }
@@ -1797,7 +1856,7 @@ const TOUR = [
   {sel:'#p-profile .hpromo', icon:'sparkles', title:'حدیث روز', text:'هر بار که تنظیمات را باز می‌کنید یک آیه یا حدیث دربارهٔ قرض‌الحسنه نوشته می‌شود. روی کادر بزنید تا مورد بعدی بیاید.'},
   {sel:'#p-profile .row[onclick^="openThemeSheet"]', icon:'palette', title:'تم و ظاهر', text:'دوازده رنگ با پیش‌نمایش زنده و سه حالت روشن، تیره و خودکار. هر رنگ را که بزنید همان لحظه روی کل برنامه اعمال می‌شود.'},
   {sel:'#p-profile .row[onclick^="openImport"]', icon:'upload', title:'ورود اطلاعات قبلی', text:'اگر وام‌ها و پس‌اندازهایتان را در دفتر یا Excel می‌نوشتید، اینجا وارد کنید: فرم تکی، یا چسباندن ردیف‌ها از Excel / فایل CSV.'},
-  {sel:'#p-profile .pf-av', icon:'cloud', title:'ورود از هر دستگاه', text:'اطلاعات شما خودکار روی سرور ذخیره می‌شود. با همان نام کاربری و رمز، از هر گوشی یا رایانه وارد شوید. رمز فراموش‌شده قابل بازیابی نیست، پس آن را نگه دارید.'},
+  {sel:'#p-profile .row[onclick^="manualSync"]', icon:'cloud', title:'همگام‌سازی با سرور', text:'داده‌های شما به‌صورت خودکار روی Google Sheets ذخیره می‌شود. با این دکمه می‌توانید همگام‌سازی دستی را انجام دهید.'},
   {sel:null, icon:'download', title:'نصب روی گوشی', text:'از تنظیمات ← «نصب برنامه» آن را مثل یک اپ روی صفحهٔ اصلی بگذارید تا بدون مرورگر و حتی آفلاین باز شود.'},
   {page:'home', sel:'#bottomNav', icon:'check', title:'آماده‌اید!', text:'برای شروع، «افتتاح حساب» را بزنید. اگر جایی گیر کردید، دکمهٔ علامت سؤال بالای هر صفحه راهنما را دوباره باز می‌کند.'}
 ];
